@@ -1,7 +1,7 @@
 /* eslint-disable react/prop-types */
 import React from 'react';
 
-export const Icon = ({ children, size = 16, stroke = 1.7, ...rest }) => (
+const Icon = ({ children, size = 16, stroke = 1.7, ...rest }) => (
   <svg
     width={size}
     height={size}

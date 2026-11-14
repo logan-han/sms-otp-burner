@@ -1,3 +1,4 @@
+// Matches 4 to 8 digits, optionally split by single whitespace characters or hyphens, with no ASCII letter or digit either side.
 const OTP_RE = /(?<![A-Za-z0-9])((?:\d[\s-]?){3,7}\d)(?![A-Za-z0-9])/g;
 
 const OTP_HINT_RE = /\b(code|otp|verification|verify|passcode|security|login|one[-\s]?time|2fa|mfa)\b/i;
@@ -11,8 +12,6 @@ export function extractOtp(body = '') {
   while ((match = OTP_RE.exec(text)) !== null) {
     const raw = match[1];
     const digits = raw.replace(/[\s-]/g, '');
-
-    if (digits.length < 4 || digits.length > 8) continue;
 
     const start = match.index;
     const end = start + raw.length;

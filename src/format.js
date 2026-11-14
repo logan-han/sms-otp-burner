@@ -51,5 +51,4 @@ export const normalizeMessage = (message, index) => ({
   to: message.to || message.virtualNumber || '',
   body: message.body || message.message || '',
   receivedAt: message.receivedAt || message.timestamp || new Date().toISOString(),
-  unread: Boolean(message.unread),
 });
