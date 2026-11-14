@@ -5,25 +5,25 @@ const API_BASE_URL = '/api';
 const readErrorData = async (response) =>
   response.json().catch(() => ({ message: response.statusText }));
 
-const throwApiError = async (response) => {
-  const data = await readErrorData(response);
-  throw { response: { data } };
-};
+// App reads err.response.data.message, so failures are thrown in this shape.
+const toApiError = async (response) => ({ response: { data: await readErrorData(response) } });
+
+const readNumbers = (data) => ({
+  numbers: (data.virtualNumbers || []).map(normalizeNumber),
+  maxCount: Number.isFinite(data.maxCount) ? data.maxCount : null,
+});
 
 export async function fetchVirtualNumbers() {
   const response = await fetch(`${API_BASE_URL}/virtual-numbers`);
   if (response.ok) {
-    const data = await response.json();
-    const numbers = (data.virtualNumbers || [])
-      .map(normalizeNumber)
-      .filter((num) => !num.expiryDate || new Date(num.expiryDate) > new Date());
-    return { numbers, maxCount: Number.isFinite(data.maxCount) ? data.maxCount : null };
+    const { numbers, maxCount } = readNumbers(await response.json());
+    const unexpired = numbers.filter((num) => !num.expiryDate || new Date(num.expiryDate) > new Date());
+    return { numbers: unexpired, maxCount };
   }
   if (response.status === 404) {
     return { numbers: [], maxCount: null };
   }
-  await throwApiError(response);
-  return { numbers: [], maxCount: null };
+  throw await toApiError(response);
 }
 
 export async function fetchMessages() {
@@ -38,16 +38,13 @@ export async function fetchMessages() {
   if (response.status === 410) {
     return { messages: [], expired: true };
   }
-  await throwApiError(response);
-  return { messages: [], expired: false };
+  throw await toApiError(response);
 }
 
 export async function leaseNewNumber() {
   const response = await fetch(`${API_BASE_URL}/leaseNumber`, { method: 'POST' });
   if (!response.ok) {
-    await throwApiError(response);
+    throw await toApiError(response);
   }
-  const data = await response.json();
-  const numbers = (data.virtualNumbers || []).map(normalizeNumber);
-  return { numbers, maxCount: Number.isFinite(data.maxCount) ? data.maxCount : null };
+  return readNumbers(await response.json());
 }
