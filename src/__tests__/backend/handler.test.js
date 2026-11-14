@@ -23,6 +23,23 @@ describe('Handler Functions', () => {
     json: () => Promise.resolve(data),
   });
 
+  const TOKEN = { access_token: 'test_token', expires_in: 3600 };
+  const ok = (data) => () => Promise.resolve(createFetchResponse(data));
+  const fail = (status, data) => () => Promise.resolve(createFetchResponse(data, false, status));
+  const reject = (message) => () => Promise.reject(new Error(message));
+
+  // Answers Telstra calls by URL and method; a call with no responder rejects as unexpected.
+  const stubTelstra = ({ token = ok(TOKEN), list, lease, release, messages } = {}) => {
+    const byMethod = { GET: list, POST: lease, DELETE: release };
+    mockFetch.mockImplementation((url, options) => {
+      let respond;
+      if (url.includes('oauth/token')) respond = token;
+      else if (url.includes('virtual-numbers')) respond = byMethod[options?.method || 'GET'];
+      else if (url.includes('/messages')) respond = messages;
+      return respond ? respond() : Promise.reject(new Error(`Unexpected request: ${url}`));
+    });
+  };
+
   beforeEach(() => {
     vi.clearAllMocks();
     mockFetch.mockReset();
@@ -45,79 +62,33 @@ describe('Handler Functions', () => {
   afterEach(() => {
     process.env = originalEnv;
     vi.clearAllMocks();
+    vi.restoreAllMocks();
   });
 
   // =====================
   // Basic export tests
   // =====================
-  test('leaseNumber handler exists and exports correctly', () => {
-    expect(typeof handler.leaseNumber).toBe('function');
-  });
-
-  test('releaseNumber handler exists and exports correctly', () => {
-    expect(typeof handler.releaseNumber).toBe('function');
-  });
-
-  test('getAllVirtualNumbers handler exists and exports correctly', () => {
-    expect(typeof handler.getAllVirtualNumbers).toBe('function');
-  });
-
-  test('getMessages handler exists and exports correctly', () => {
-    expect(typeof handler.getMessages).toBe('function');
-  });
-
-  test('getAllMessages handler exists and exports correctly', () => {
-    expect(typeof handler.getAllMessages).toBe('function');
-  });
-
-  test('serveFrontend handler exists and exports correctly', () => {
-    expect(typeof handler.serveFrontend).toBe('function');
-  });
-
-  test('api handler exists and exports correctly', () => {
-    expect(typeof handler.api).toBe('function');
-  });
-
-  test('getNumber handler exists and exports correctly', () => {
-    expect(typeof handler.getNumber).toBe('function');
+  test.each([
+    'leaseNumber',
+    'releaseNumber',
+    'getAllVirtualNumbers',
+    'getMessages',
+    'getAllMessages',
+    'serveFrontend',
+    'api',
+    'getNumber',
+  ])('%s handler exists and exports correctly', (name) => {
+    expect(typeof handler[name]).toBe('function');
   });
 
   // =====================
   // Successful API flow tests
   // =====================
   describe('Successful API flows', () => {
-    beforeEach(() => {
-      mockFetch.mockReset();
-
-      // Mock successful auth token followed by API calls
-      mockFetch.mockImplementation((url, _options) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_access_token',
-            expires_in: 3600,
-          }));
-        }
-        return Promise.reject(new Error('Unexpected request: ' + url));
-      });
-
-      handler = loadHandler();
-    });
-
     test('leaseNumber successfully leases a new number when none exist', async () => {
-      mockFetch.mockImplementation((url, options) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_access_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers') && (!options || options.method === 'GET' || !options.method)) {
-          return Promise.resolve(createFetchResponse({ virtualNumbers: [] }));
-        }
-        if (url.includes('virtual-numbers') && options?.method === 'POST') {
-          return Promise.resolve(createFetchResponse({ virtualNumber: '+61412345678' }));
-        }
-        return Promise.reject(new Error('Unexpected request: ' + url));
+      stubTelstra({
+        list: ok({ virtualNumbers: [] }),
+        lease: ok({ virtualNumber: '+61412345678' }),
       });
 
       const result = await handler.leaseNumber({ headers: {} });
@@ -130,20 +101,7 @@ describe('Handler Functions', () => {
     });
 
     test('leaseNumber returns existing numbers when max count is reached', async () => {
-      mockFetch.mockImplementation((url, _options) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_access_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({
-            virtualNumbers: [{ virtualNumber: '+61412345678' }],
-          }));
-        }
-        return Promise.reject(new Error('Unexpected request: ' + url));
-      });
+      stubTelstra({ list: ok({ virtualNumbers: [{ virtualNumber: '+61412345678' }] }) });
 
       const result = await handler.leaseNumber({ headers: {} });
 
@@ -155,22 +113,13 @@ describe('Handler Functions', () => {
     });
 
     test('getNumber returns existing virtual numbers', async () => {
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_access_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({
-            virtualNumbers: [
-              { virtualNumber: '+61412345678' },
-              { virtualNumber: '+61412345679' },
-            ],
-          }));
-        }
-        return Promise.reject(new Error('Unexpected request: ' + url));
+      stubTelstra({
+        list: ok({
+          virtualNumbers: [
+            { virtualNumber: '+61412345678' },
+            { virtualNumber: '+61412345679' },
+          ],
+        }),
       });
 
       const result = await handler.getNumber({ headers: {} });
@@ -181,18 +130,7 @@ describe('Handler Functions', () => {
     });
 
     test('getNumber returns 404 when no numbers exist', async () => {
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_access_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({ virtualNumbers: [] }));
-        }
-        return Promise.reject(new Error('Unexpected request: ' + url));
-      });
+      stubTelstra({ list: ok({ virtualNumbers: [] }) });
 
       const result = await handler.getNumber({ headers: {} });
 
@@ -202,22 +140,13 @@ describe('Handler Functions', () => {
     });
 
     test('getAllVirtualNumbers returns all virtual numbers', async () => {
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_access_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({
-            virtualNumbers: [
-              { virtualNumber: '+61412345678', expiryDate: '2025-12-31' },
-              { virtualNumber: '+61412345679', expiryDate: '2025-12-31' },
-            ],
-          }));
-        }
-        return Promise.reject(new Error('Unexpected request: ' + url));
+      stubTelstra({
+        list: ok({
+          virtualNumbers: [
+            { virtualNumber: '+61412345678', expiryDate: '2025-12-31' },
+            { virtualNumber: '+61412345679', expiryDate: '2025-12-31' },
+          ],
+        }),
       });
 
       const result = await handler.getAllVirtualNumbers({ headers: {} });
@@ -229,18 +158,7 @@ describe('Handler Functions', () => {
     });
 
     test('getAllVirtualNumbers returns empty array when no numbers exist', async () => {
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_access_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({ virtualNumbers: [] }));
-        }
-        return Promise.reject(new Error('Unexpected request: ' + url));
-      });
+      stubTelstra({ list: ok({ virtualNumbers: [] }) });
 
       const result = await handler.getAllVirtualNumbers({ headers: {} });
 
@@ -250,37 +168,24 @@ describe('Handler Functions', () => {
     });
 
     test('getMessages returns messages for active numbers', async () => {
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_access_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({
-            virtualNumbers: [{ virtualNumber: '+61412345678' }],
-          }));
-        }
-        if (url.includes('/messages')) {
-          return Promise.resolve(createFetchResponse({
-            messages: [
-              {
-                from: '+61987654321',
-                messageContent: 'Your OTP is 123456',
-                to: '+61412345678',
-                receivedTimestamp: '2025-01-01T10:00:00Z',
-              },
-              {
-                sourceNumber: '+61987654322',
-                body: 'Another message',
-                destinationNumber: '+61412345678',
-                createTimestamp: '2025-01-01T09:00:00Z',
-              },
-            ],
-          }));
-        }
-        return Promise.reject(new Error('Unexpected request: ' + url));
+      stubTelstra({
+        list: ok({ virtualNumbers: [{ virtualNumber: '+61412345678' }] }),
+        messages: ok({
+          messages: [
+            {
+              from: '+61987654321',
+              messageContent: 'Your OTP is 123456',
+              to: '+61412345678',
+              receivedTimestamp: '2025-01-01T10:00:00Z',
+            },
+            {
+              sourceNumber: '+61987654322',
+              body: 'Another message',
+              destinationNumber: '+61412345678',
+              createTimestamp: '2025-01-01T09:00:00Z',
+            },
+          ],
+        }),
       });
 
       const result = await handler.getMessages({ headers: {} });
@@ -293,22 +198,9 @@ describe('Handler Functions', () => {
     });
 
     test('releaseNumber successfully releases a number', async () => {
-      mockFetch.mockImplementation((url, options) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_access_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers') && (!options?.method || options?.method === 'GET')) {
-          return Promise.resolve(createFetchResponse({
-            virtualNumbers: [{ virtualNumber: '+61412345678' }],
-          }));
-        }
-        if (url.includes('virtual-numbers') && options?.method === 'DELETE') {
-          return Promise.resolve(createFetchResponse({}));
-        }
-        return Promise.reject(new Error('Unexpected request: ' + url));
+      stubTelstra({
+        list: ok({ virtualNumbers: [{ virtualNumber: '+61412345678' }] }),
+        release: ok({}),
       });
 
       const result = await handler.releaseNumber({
@@ -322,22 +214,9 @@ describe('Handler Functions', () => {
     });
 
     test('releaseNumber handles 404 from Telstra (already released)', async () => {
-      mockFetch.mockImplementation((url, options) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_access_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers') && (!options?.method || options?.method === 'GET')) {
-          return Promise.resolve(createFetchResponse({
-            virtualNumbers: [{ virtualNumber: '+61412345678' }],
-          }));
-        }
-        if (url.includes('virtual-numbers') && options?.method === 'DELETE') {
-          return Promise.resolve(createFetchResponse({ error: 'not_found' }, false, 404));
-        }
-        return Promise.reject(new Error('Unexpected request: ' + url));
+      stubTelstra({
+        list: ok({ virtualNumbers: [{ virtualNumber: '+61412345678' }] }),
+        release: fail(404, { error: 'not_found' }),
       });
 
       const result = await handler.releaseNumber({
@@ -351,20 +230,7 @@ describe('Handler Functions', () => {
     });
 
     test('releaseNumber returns 400 when number does not match', async () => {
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_access_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({
-            virtualNumbers: [{ virtualNumber: '+61412345678' }],
-          }));
-        }
-        return Promise.reject(new Error('Unexpected request: ' + url));
-      });
+      stubTelstra({ list: ok({ virtualNumbers: [{ virtualNumber: '+61412345678' }] }) });
 
       const result = await handler.releaseNumber({
         headers: {},
@@ -382,26 +248,14 @@ describe('Handler Functions', () => {
   // =====================
   describe('Token caching', () => {
     test('getTelstraAccessToken returns cached token if valid', async () => {
-      mockFetch.mockReset();
-
       let tokenCallCount = 0;
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
+      stubTelstra({
+        token: () => {
           tokenCallCount++;
-          return Promise.resolve(createFetchResponse({
-            access_token: `token_${tokenCallCount}`,
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({
-            virtualNumbers: [{ virtualNumber: '+61412345678' }],
-          }));
-        }
-        return Promise.reject(new Error('Unexpected request: ' + url));
+          return ok({ access_token: `token_${tokenCallCount}`, expires_in: 3600 })();
+        },
+        list: ok({ virtualNumbers: [{ virtualNumber: '+61412345678' }] }),
       });
-
-      handler = loadHandler();
 
       // Make two API calls
       await handler.getNumber({ headers: {} });
@@ -417,25 +271,10 @@ describe('Handler Functions', () => {
   // =====================
   describe('Error handling', () => {
     test('leaseNumber handles API error gracefully', async () => {
-      mockFetch.mockReset();
-
-      mockFetch.mockImplementation((url, options) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers') && (!options?.method || options?.method === 'GET')) {
-          return Promise.resolve(createFetchResponse({ virtualNumbers: [] }));
-        }
-        if (url.includes('virtual-numbers') && options?.method === 'POST') {
-          return Promise.resolve(createFetchResponse({ error: 'bad_request' }, false, 400));
-        }
-        return Promise.reject(new Error('Unexpected'));
+      stubTelstra({
+        list: ok({ virtualNumbers: [] }),
+        lease: fail(400, { error: 'bad_request' }),
       });
-
-      handler = loadHandler();
 
       const result = await handler.leaseNumber({ headers: {} });
 
@@ -445,27 +284,10 @@ describe('Handler Functions', () => {
     });
 
     test('getMessages returns error when API fails', async () => {
-      mockFetch.mockReset();
-
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({
-            virtualNumbers: [{ virtualNumber: '+61412345678' }],
-          }));
-        }
-        if (url.includes('/messages')) {
-          return Promise.resolve(createFetchResponse({ error: 'server_error' }, false, 500));
-        }
-        return Promise.reject(new Error('Unexpected'));
+      stubTelstra({
+        list: ok({ virtualNumbers: [{ virtualNumber: '+61412345678' }] }),
+        messages: fail(500, { error: 'server_error' }),
       });
-
-      handler = loadHandler();
 
       const result = await handler.getMessages({ headers: {} });
 
@@ -475,19 +297,7 @@ describe('Handler Functions', () => {
     });
 
     test('getNumber returns 500 on API error', async () => {
-      mockFetch.mockReset();
-
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        return Promise.reject(new Error('Network error'));
-      });
-
-      handler = loadHandler();
+      stubTelstra({ list: reject('Network error') });
 
       const result = await handler.getNumber({ headers: {} });
 
@@ -501,20 +311,7 @@ describe('Handler Functions', () => {
   // releaseNumber tests
   // =====================
   test('releaseNumber returns 400 when number is missing', async () => {
-    mockFetch.mockImplementation((url) => {
-      if (url.includes('oauth/token')) {
-        return Promise.resolve(createFetchResponse({
-          access_token: 'test_token',
-          expires_in: 3600,
-        }));
-      }
-      if (url.includes('virtual-numbers')) {
-        return Promise.resolve(createFetchResponse({
-          virtualNumbers: [{ virtualNumber: '+61412345678' }],
-        }));
-      }
-      return Promise.reject(new Error('Unexpected'));
-    });
+    stubTelstra({ list: ok({ virtualNumbers: [{ virtualNumber: '+61412345678' }] }) });
 
     const result = await handler.releaseNumber({ headers: {}, body: JSON.stringify({}) });
 
@@ -524,18 +321,7 @@ describe('Handler Functions', () => {
   });
 
   test('getMessages returns 404 when no active subscription', async () => {
-    mockFetch.mockImplementation((url) => {
-      if (url.includes('oauth/token')) {
-        return Promise.resolve(createFetchResponse({
-          access_token: 'test_token',
-          expires_in: 3600,
-        }));
-      }
-      if (url.includes('virtual-numbers')) {
-        return Promise.resolve(createFetchResponse({ virtualNumbers: [] }));
-      }
-      return Promise.reject(new Error('Unexpected'));
-    });
+    stubTelstra({ list: ok({ virtualNumbers: [] }) });
 
     const result = await handler.getMessages({ headers: {} });
 
@@ -553,18 +339,7 @@ describe('Handler Functions', () => {
   });
 
   test('releaseNumber handles missing body', async () => {
-    mockFetch.mockImplementation((url) => {
-      if (url.includes('oauth/token')) {
-        return Promise.resolve(createFetchResponse({
-          access_token: 'test_token',
-          expires_in: 3600,
-        }));
-      }
-      if (url.includes('virtual-numbers')) {
-        return Promise.resolve(createFetchResponse({ virtualNumbers: [] }));
-      }
-      return Promise.reject(new Error('Unexpected'));
-    });
+    stubTelstra({ list: ok({ virtualNumbers: [] }) });
 
     const result = await handler.releaseNumber({ headers: {} });
 
@@ -574,18 +349,7 @@ describe('Handler Functions', () => {
   });
 
   test('getAllMessages delegates to getMessages', async () => {
-    mockFetch.mockImplementation((url) => {
-      if (url.includes('oauth/token')) {
-        return Promise.resolve(createFetchResponse({
-          access_token: 'test_token',
-          expires_in: 3600,
-        }));
-      }
-      if (url.includes('virtual-numbers')) {
-        return Promise.resolve(createFetchResponse({ virtualNumbers: [] }));
-      }
-      return Promise.reject(new Error('Unexpected'));
-    });
+    stubTelstra({ list: ok({ virtualNumbers: [] }) });
 
     const result = await handler.getAllMessages({ headers: {} });
 
@@ -652,20 +416,7 @@ describe('Handler Functions', () => {
   });
 
   test('api routes POST /leaseNumber correctly', async () => {
-    mockFetch.mockImplementation((url) => {
-      if (url.includes('oauth/token')) {
-        return Promise.resolve(createFetchResponse({
-          access_token: 'test_token',
-          expires_in: 3600,
-        }));
-      }
-      if (url.includes('virtual-numbers')) {
-        return Promise.resolve(createFetchResponse({
-          virtualNumbers: [{ virtualNumber: '+61412345678' }],
-        }));
-      }
-      return Promise.reject(new Error('Unexpected'));
-    });
+    stubTelstra({ list: ok({ virtualNumbers: [{ virtualNumber: '+61412345678' }] }) });
 
     const event = {
       httpMethod: 'POST',
@@ -742,9 +493,6 @@ describe('Handler Functions', () => {
     expect(result.statusCode).toBe(200);
     expect(result.headers['Content-Type']).toBe('text/html');
     expect(result.body).toContain('SMS OTP Burner');
-
-    fs.existsSync.mockRestore();
-    fs.readFileSync.mockRestore();
   });
 
   test('serveFrontend blocks path traversal attempts', async () => {
@@ -775,9 +523,6 @@ describe('Handler Functions', () => {
 
     expect(result.statusCode).toBe(200);
     expect(result.headers['Content-Type']).toBe('text/css');
-
-    fs.existsSync.mockRestore();
-    fs.readFileSync.mockRestore();
   });
 
   test('serveFrontend serves binary files as base64', async () => {
@@ -796,9 +541,6 @@ describe('Handler Functions', () => {
     expect(result.statusCode).toBe(200);
     expect(result.headers['Content-Type']).toBe('image/vnd.microsoft.icon');
     expect(result.isBase64Encoded).toBe(true);
-
-    fs.existsSync.mockRestore();
-    fs.readFileSync.mockRestore();
   });
 
   test('serveFrontend handles file system error', async () => {
@@ -817,8 +559,6 @@ describe('Handler Functions', () => {
     expect(result.statusCode).toBe(500);
     expect(result.headers['Content-Type']).toBe('text/html');
     expect(result.body).toContain('Error');
-
-    fs.existsSync.mockRestore();
   });
 
   // =====================
@@ -826,27 +566,12 @@ describe('Handler Functions', () => {
   // =====================
   describe('Additional API routing', () => {
     beforeEach(() => {
-      mockFetch.mockReset();
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({
-            virtualNumbers: [{ virtualNumber: '+61412345678' }],
-          }));
-        }
-        if (url.includes('/messages')) {
-          return Promise.resolve(createFetchResponse({
-            messages: [{ from: '+61999', messageContent: 'Test', to: '+61412345678', receivedTimestamp: '2025-01-01T10:00:00Z' }],
-          }));
-        }
-        return Promise.reject(new Error('Unexpected'));
+      stubTelstra({
+        list: ok({ virtualNumbers: [{ virtualNumber: '+61412345678' }] }),
+        messages: ok({
+          messages: [{ from: '+61999', messageContent: 'Test', to: '+61412345678', receivedTimestamp: '2025-01-01T10:00:00Z' }],
+        }),
       });
-      handler = loadHandler();
     });
 
     test('api routes GET /messages correctly', async () => {
@@ -864,22 +589,9 @@ describe('Handler Functions', () => {
     });
 
     test('api routes DELETE /number correctly', async () => {
-      mockFetch.mockImplementation((url, options) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers') && (!options?.method || options?.method === 'GET')) {
-          return Promise.resolve(createFetchResponse({
-            virtualNumbers: [{ virtualNumber: '+61412345678' }],
-          }));
-        }
-        if (url.includes('virtual-numbers') && options?.method === 'DELETE') {
-          return Promise.resolve(createFetchResponse({}));
-        }
-        return Promise.reject(new Error('Unexpected'));
+      stubTelstra({
+        list: ok({ virtualNumbers: [{ virtualNumber: '+61412345678' }] }),
+        release: ok({}),
       });
 
       const event = {
@@ -987,22 +699,10 @@ describe('Handler Functions', () => {
   describe('sanitizeLogData', () => {
     test('sanitizeLogData redacts sensitive fields in headers', async () => {
       process.env.DEBUG = 'true';
-      mockFetch.mockReset();
 
       const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({ virtualNumbers: [] }));
-        }
-        return Promise.reject(new Error('Unexpected'));
-      });
+      stubTelstra({ list: ok({ virtualNumbers: [] }) });
 
       handler = loadHandler();
 
@@ -1019,31 +719,16 @@ describe('Handler Functions', () => {
 
       // Verify logging happened
       expect(consoleSpy).toHaveBeenCalled();
-      consoleSpy.mockRestore();
     });
 
     test('sanitizeLogData redacts body field', async () => {
       process.env.DEBUG = 'true';
-      mockFetch.mockReset();
 
       const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 
-      mockFetch.mockImplementation((url, options) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers') && (!options?.method || options?.method === 'GET')) {
-          return Promise.resolve(createFetchResponse({
-            virtualNumbers: [{ virtualNumber: '+61412345678' }],
-          }));
-        }
-        if (url.includes('virtual-numbers') && options?.method === 'DELETE') {
-          return Promise.resolve(createFetchResponse({}));
-        }
-        return Promise.reject(new Error('Unexpected'));
+      stubTelstra({
+        list: ok({ virtualNumbers: [{ virtualNumber: '+61412345678' }] }),
+        release: ok({}),
       });
 
       handler = loadHandler();
@@ -1055,7 +740,6 @@ describe('Handler Functions', () => {
       });
 
       expect(consoleSpy).toHaveBeenCalled();
-      consoleSpy.mockRestore();
     });
   });
 
@@ -1065,53 +749,26 @@ describe('Handler Functions', () => {
   describe('DEBUG mode logging', () => {
     test('log.info outputs data when DEBUG is true', async () => {
       process.env.DEBUG = 'true';
-      mockFetch.mockReset();
 
       const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({ virtualNumbers: [] }));
-        }
-        return Promise.reject(new Error('Unexpected'));
-      });
+      stubTelstra({ list: ok({ virtualNumbers: [] }) });
 
       handler = loadHandler();
       await handler.getNumber({ headers: {} });
 
       expect(consoleSpy).toHaveBeenCalled();
-      consoleSpy.mockRestore();
     });
 
     test('log.warn outputs data when DEBUG is true', async () => {
       process.env.DEBUG = 'true';
-      mockFetch.mockReset();
 
-      const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-      mockFetch.mockImplementation((url, options) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers') && (!options?.method || options?.method === 'GET')) {
-          return Promise.reject(new Error('Check error'));
-        }
-        return Promise.reject(new Error('Unexpected'));
-      });
+      stubTelstra({ list: reject('Check error'), lease: reject('Unexpected') });
 
       handler = loadHandler();
       await handler.leaseNumber({ headers: {} });
-
-      consoleWarnSpy.mockRestore();
     });
   });
 
@@ -1120,23 +777,8 @@ describe('Handler Functions', () => {
   // =====================
   describe('releaseNumber additional tests', () => {
     test('releaseNumber returns 500 when fetchAllVirtualNumbers fails', async () => {
-      mockFetch.mockReset();
-
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          // Throw error when fetching numbers in releaseNumber
-          return Promise.resolve(createFetchResponse({ error: 'server_error' }, false, 500));
-        }
-        return Promise.reject(new Error('Unexpected'));
-      });
-
-      handler = loadHandler();
+      // Throw error when fetching numbers in releaseNumber
+      stubTelstra({ list: fail(500, { error: 'server_error' }) });
 
       const result = await handler.releaseNumber({
         headers: {},
@@ -1149,27 +791,10 @@ describe('Handler Functions', () => {
     });
 
     test('releaseNumber handles API error (non-404)', async () => {
-      mockFetch.mockReset();
-
-      mockFetch.mockImplementation((url, options) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers') && (!options?.method || options?.method === 'GET')) {
-          return Promise.resolve(createFetchResponse({
-            virtualNumbers: [{ virtualNumber: '+61412345678' }],
-          }));
-        }
-        if (url.includes('virtual-numbers') && options?.method === 'DELETE') {
-          return Promise.resolve(createFetchResponse({ error: 'server_error' }, false, 500));
-        }
-        return Promise.reject(new Error('Unexpected'));
+      stubTelstra({
+        list: ok({ virtualNumbers: [{ virtualNumber: '+61412345678' }] }),
+        release: fail(500, { error: 'server_error' }),
       });
-
-      handler = loadHandler();
 
       const result = await handler.releaseNumber({
         headers: {},
@@ -1182,27 +807,10 @@ describe('Handler Functions', () => {
     });
 
     test('releaseNumber uses phoneNumber field from body', async () => {
-      mockFetch.mockReset();
-
-      mockFetch.mockImplementation((url, options) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers') && (!options?.method || options?.method === 'GET')) {
-          return Promise.resolve(createFetchResponse({
-            virtualNumbers: [{ virtualNumber: '+61412345678' }],
-          }));
-        }
-        if (url.includes('virtual-numbers') && options?.method === 'DELETE') {
-          return Promise.resolve(createFetchResponse({}));
-        }
-        return Promise.reject(new Error('Unexpected'));
+      stubTelstra({
+        list: ok({ virtualNumbers: [{ virtualNumber: '+61412345678' }] }),
+        release: ok({}),
       });
-
-      handler = loadHandler();
 
       const result = await handler.releaseNumber({
         headers: {},
@@ -1232,9 +840,6 @@ describe('Handler Functions', () => {
 
       expect(result.statusCode).toBe(200);
       expect(result.headers['Content-Type']).toBe('text/javascript');
-
-      fs.existsSync.mockRestore();
-      fs.readFileSync.mockRestore();
     });
 
     test('serveFrontend serves media files from static/media route', async () => {
@@ -1253,9 +858,6 @@ describe('Handler Functions', () => {
       expect(result.statusCode).toBe(200);
       expect(result.headers['Content-Type']).toBe('image/png');
       expect(result.isBase64Encoded).toBe(true);
-
-      fs.existsSync.mockRestore();
-      fs.readFileSync.mockRestore();
     });
 
     test('serveFrontend returns 404 when file and index.html do not exist', async () => {
@@ -1271,8 +873,6 @@ describe('Handler Functions', () => {
 
       expect(result.statusCode).toBe(404);
       expect(result.body).toContain('React App Not Found');
-
-      fs.existsSync.mockRestore();
     });
 
     test('serveFrontend serves SPA fallback for non-existent path', async () => {
@@ -1291,9 +891,6 @@ describe('Handler Functions', () => {
 
       expect(result.statusCode).toBe(200);
       expect(result.headers['Content-Type']).toBe('text/html');
-
-      fs.existsSync.mockRestore();
-      fs.readFileSync.mockRestore();
     });
 
     test('serveFrontend handles empty path', async () => {
@@ -1309,9 +906,6 @@ describe('Handler Functions', () => {
       const result = await handler.serveFrontend(event);
 
       expect(result.statusCode).toBe(200);
-
-      fs.existsSync.mockRestore();
-      fs.readFileSync.mockRestore();
     });
 
     test('serveFrontend handles / path', async () => {
@@ -1327,9 +921,6 @@ describe('Handler Functions', () => {
       const result = await handler.serveFrontend(event);
 
       expect(result.statusCode).toBe(200);
-
-      fs.existsSync.mockRestore();
-      fs.readFileSync.mockRestore();
     });
 
     test('serveFrontend serves JSON files as text', async () => {
@@ -1347,9 +938,6 @@ describe('Handler Functions', () => {
       expect(result.statusCode).toBe(200);
       expect(result.headers['Content-Type']).toBe('application/json');
       expect(result.isBase64Encoded).toBe(false);
-
-      fs.existsSync.mockRestore();
-      fs.readFileSync.mockRestore();
     });
   });
 
@@ -1358,16 +946,7 @@ describe('Handler Functions', () => {
   // =====================
   describe('Telstra API error handling', () => {
     test('getTelstraAccessToken clears cache on auth failure', async () => {
-      mockFetch.mockReset();
-
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({ error: 'auth_failed' }, false, 401));
-        }
-        return Promise.reject(new Error('Unexpected'));
-      });
-
-      handler = loadHandler();
+      stubTelstra({ token: fail(401, { error: 'auth_failed' }) });
 
       const result = await handler.getNumber({ headers: {} });
 
@@ -1375,26 +954,13 @@ describe('Handler Functions', () => {
     });
 
     test('callTelstraApi handles non-JSON error response', async () => {
-      mockFetch.mockReset();
-
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve({
-            ok: false,
-            status: 500,
-            json: () => Promise.reject(new Error('Invalid JSON')),
-          });
-        }
-        return Promise.reject(new Error('Unexpected'));
+      stubTelstra({
+        list: () => Promise.resolve({
+          ok: false,
+          status: 500,
+          json: () => Promise.reject(new Error('Invalid JSON')),
+        }),
       });
-
-      handler = loadHandler();
 
       const result = await handler.getNumber({ headers: {} });
 
@@ -1436,22 +1002,7 @@ describe('Handler Functions', () => {
   // =====================
   describe('getAllVirtualNumbers error handling', () => {
     test('getAllVirtualNumbers returns empty array on API error', async () => {
-      mockFetch.mockReset();
-
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({ error: 'server_error' }, false, 500));
-        }
-        return Promise.reject(new Error('Unexpected'));
-      });
-
-      handler = loadHandler();
+      stubTelstra({ list: fail(500, { error: 'server_error' }) });
 
       const result = await handler.getAllVirtualNumbers({ headers: {} });
 
@@ -1467,22 +1018,7 @@ describe('Handler Functions', () => {
   // =====================
   describe('getMessages fetchAllVirtualNumbers error', () => {
     test('getMessages returns 404 when fetchAllVirtualNumbers fails', async () => {
-      mockFetch.mockReset();
-
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({ error: 'server_error' }, false, 500));
-        }
-        return Promise.reject(new Error('Unexpected'));
-      });
-
-      handler = loadHandler();
+      stubTelstra({ list: fail(500, { error: 'server_error' }) });
 
       const result = await handler.getMessages({ headers: {} });
 
@@ -1498,22 +1034,7 @@ describe('Handler Functions', () => {
   // =====================
   describe('fetchAllVirtualNumbers edge cases', () => {
     test('fetchAllVirtualNumbers handles null data', async () => {
-      mockFetch.mockReset();
-
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse(null));
-        }
-        return Promise.reject(new Error('Unexpected'));
-      });
-
-      handler = loadHandler();
+      stubTelstra({ list: ok(null) });
 
       const result = await handler.getAllVirtualNumbers({ headers: {} });
 
@@ -1523,22 +1044,7 @@ describe('Handler Functions', () => {
     });
 
     test('fetchAllVirtualNumbers handles response with empty virtualNumbers array', async () => {
-      mockFetch.mockReset();
-
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({ virtualNumbers: [] }));
-        }
-        return Promise.reject(new Error('Unexpected'));
-      });
-
-      handler = loadHandler();
+      stubTelstra({ list: ok({ virtualNumbers: [] }) });
 
       const result = await handler.getAllVirtualNumbers({ headers: {} });
 
@@ -1553,34 +1059,17 @@ describe('Handler Functions', () => {
   // =====================
   describe('getMessages edge cases', () => {
     test('getMessages handles messages with alternative field names', async () => {
-      mockFetch.mockReset();
-
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({
-            virtualNumbers: [{ virtualNumber: '+61412345678' }],
-          }));
-        }
-        if (url.includes('/messages')) {
-          return Promise.resolve(createFetchResponse({
-            messages: [{
-              sourceNumber: '+61999',
-              body: 'Test body',
-              destinationNumber: '+61412345678',
-              timestamp: '2025-01-01T10:00:00Z',
-            }],
-          }));
-        }
-        return Promise.reject(new Error('Unexpected'));
+      stubTelstra({
+        list: ok({ virtualNumbers: [{ virtualNumber: '+61412345678' }] }),
+        messages: ok({
+          messages: [{
+            sourceNumber: '+61999',
+            body: 'Test body',
+            destinationNumber: '+61412345678',
+            timestamp: '2025-01-01T10:00:00Z',
+          }],
+        }),
       });
-
-      handler = loadHandler();
 
       const result = await handler.getMessages({ headers: {} });
 
@@ -1591,27 +1080,10 @@ describe('Handler Functions', () => {
     });
 
     test('getMessages handles null messages array', async () => {
-      mockFetch.mockReset();
-
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({
-            virtualNumbers: [{ virtualNumber: '+61412345678' }],
-          }));
-        }
-        if (url.includes('/messages')) {
-          return Promise.resolve(createFetchResponse({}));
-        }
-        return Promise.reject(new Error('Unexpected'));
+      stubTelstra({
+        list: ok({ virtualNumbers: [{ virtualNumber: '+61412345678' }] }),
+        messages: ok({}),
       });
-
-      handler = loadHandler();
 
       const result = await handler.getMessages({ headers: {} });
 
@@ -1628,26 +1100,13 @@ describe('Handler Functions', () => {
     test('leaseNumber respects MAX_LEASED_NUMBER_COUNT of 2', async () => {
       process.env.MAX_LEASED_NUMBER_COUNT = '2';
 
-      mockFetch.mockReset();
-
       let postCount = 0;
-      mockFetch.mockImplementation((url, options) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers') && (!options?.method || options?.method === 'GET')) {
-          return Promise.resolve(createFetchResponse({ virtualNumbers: [] }));
-        }
-        if (url.includes('virtual-numbers') && options?.method === 'POST') {
+      stubTelstra({
+        list: ok({ virtualNumbers: [] }),
+        lease: () => {
           postCount++;
-          return Promise.resolve(createFetchResponse({
-            virtualNumber: `+6141234567${postCount}`,
-          }));
-        }
-        return Promise.reject(new Error('Unexpected'));
+          return ok({ virtualNumber: `+6141234567${postCount}` })();
+        },
       });
 
       handler = loadHandler();
@@ -1663,24 +1122,9 @@ describe('Handler Functions', () => {
     test('leaseNumber uses default MAX_LEASED_NUMBER_COUNT of 1', async () => {
       delete process.env.MAX_LEASED_NUMBER_COUNT;
 
-      mockFetch.mockReset();
-
-      mockFetch.mockImplementation((url, options) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers') && (!options?.method || options?.method === 'GET')) {
-          return Promise.resolve(createFetchResponse({ virtualNumbers: [] }));
-        }
-        if (url.includes('virtual-numbers') && options?.method === 'POST') {
-          return Promise.resolve(createFetchResponse({
-            virtualNumber: '+61412345678',
-          }));
-        }
-        return Promise.reject(new Error('Unexpected'));
+      stubTelstra({
+        list: ok({ virtualNumbers: [] }),
+        lease: ok({ virtualNumber: '+61412345678' }),
       });
 
       handler = loadHandler();
@@ -1728,24 +1172,7 @@ describe('Handler Functions', () => {
   // =====================
   describe('API exception handling', () => {
     test('api handles routing correctly with valid routes', async () => {
-      mockFetch.mockReset();
-
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({
-            virtualNumbers: [{ virtualNumber: '+61412345678' }],
-          }));
-        }
-        return Promise.reject(new Error('Unexpected'));
-      });
-
-      handler = loadHandler();
+      stubTelstra({ list: ok({ virtualNumbers: [{ virtualNumber: '+61412345678' }] }) });
 
       const event = {
         httpMethod: 'POST',
@@ -1767,28 +1194,17 @@ describe('Handler Functions', () => {
     test('leaseNumber handles partial success when some numbers fail to lease', async () => {
       process.env.MAX_LEASED_NUMBER_COUNT = '3';
 
-      mockFetch.mockReset();
-
       let postCallCount = 0;
-      mockFetch.mockImplementation((url, options) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers') && (!options?.method || options?.method === 'GET')) {
-          return Promise.resolve(createFetchResponse({ virtualNumbers: [] }));
-        }
-        if (url.includes('virtual-numbers') && options?.method === 'POST') {
+      stubTelstra({
+        list: ok({ virtualNumbers: [] }),
+        lease: () => {
           postCallCount++;
           // Fail on second POST
           if (postCallCount === 2) {
-            return Promise.resolve(createFetchResponse({ error: 'limit_exceeded' }, false, 400));
+            return fail(400, { error: 'limit_exceeded' })();
           }
-          return Promise.resolve(createFetchResponse({ virtualNumber: `+6141234567${postCallCount}` }));
-        }
-        return Promise.reject(new Error('Unexpected'));
+          return ok({ virtualNumber: `+6141234567${postCallCount}` })();
+        },
       });
 
       handler = loadHandler();
@@ -1802,26 +1218,11 @@ describe('Handler Functions', () => {
     });
 
     test('leaseNumber handles complete failure to lease new numbers', async () => {
-      mockFetch.mockReset();
-
-      mockFetch.mockImplementation((url, options) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers') && (!options?.method || options?.method === 'GET')) {
-          return Promise.resolve(createFetchResponse({ virtualNumbers: [] }));
-        }
-        if (url.includes('virtual-numbers') && options?.method === 'POST') {
-          // Return success but with no virtualNumber in response
-          return Promise.resolve(createFetchResponse({}));
-        }
-        return Promise.reject(new Error('Unexpected'));
+      stubTelstra({
+        list: ok({ virtualNumbers: [] }),
+        // Return success but with no virtualNumber in response
+        lease: ok({}),
       });
-
-      handler = loadHandler();
 
       const result = await handler.leaseNumber({ headers: {} });
 
@@ -1831,26 +1232,11 @@ describe('Handler Functions', () => {
     });
 
     test('leaseNumber handles fetchAllVirtualNumbers error gracefully', async () => {
-      mockFetch.mockReset();
-
-      mockFetch.mockImplementation((url, options) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers') && (!options?.method || options?.method === 'GET')) {
-          // Error when checking existing numbers - caught by inner try-catch
-          return Promise.reject(new Error('Network error'));
-        }
-        if (url.includes('virtual-numbers') && options?.method === 'POST') {
-          return Promise.resolve(createFetchResponse({ virtualNumber: '+61412345678' }));
-        }
-        return Promise.reject(new Error('Unexpected'));
+      stubTelstra({
+        // Error when checking existing numbers - caught by inner try-catch
+        list: reject('Network error'),
+        lease: ok({ virtualNumber: '+61412345678' }),
       });
-
-      handler = loadHandler();
 
       const result = await handler.leaseNumber({ headers: {} });
 
@@ -1867,34 +1253,15 @@ describe('Handler Functions', () => {
   // =====================
   describe('callTelstraApi edge cases', () => {
     test('callTelstraApi includes params in URL', async () => {
-      mockFetch.mockReset();
-
-      let capturedUrl = '';
-      mockFetch.mockImplementation((url) => {
-        capturedUrl = url;
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({
-            virtualNumbers: [{ virtualNumber: '+61412345678' }],
-          }));
-        }
-        if (url.includes('/messages')) {
-          return Promise.resolve(createFetchResponse({ messages: [] }));
-        }
-        return Promise.reject(new Error('Unexpected'));
+      stubTelstra({
+        list: ok({ virtualNumbers: [{ virtualNumber: '+61412345678' }] }),
+        messages: ok({ messages: [] }),
       });
-
-      handler = loadHandler();
 
       await handler.getMessages({ headers: {} });
 
       // Should have limit param in messages URL
-      expect(capturedUrl).toContain('limit=');
+      expect(mockFetch.mock.calls.at(-1)[0]).toContain('limit=');
     });
   });
 
@@ -1915,8 +1282,6 @@ describe('Handler Functions', () => {
       const result = await handler.serveFrontend(event);
 
       expect(result.statusCode).toBe(404);
-
-      fs.existsSync.mockRestore();
     });
   });
 
@@ -1925,26 +1290,9 @@ describe('Handler Functions', () => {
   // =====================
   describe('formatVirtualNumber', () => {
     test('formats virtual number with expiry date', async () => {
-      mockFetch.mockReset();
-
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({
-            virtualNumbers: [
-              { virtualNumber: '+61412345678', expiryDate: '2025-12-31T23:59:59Z' }
-            ],
-          }));
-        }
-        return Promise.reject(new Error('Unexpected'));
+      stubTelstra({
+        list: ok({ virtualNumbers: [{ virtualNumber: '+61412345678', expiryDate: '2025-12-31T23:59:59Z' }] }),
       });
-
-      handler = loadHandler();
 
       const result = await handler.getAllVirtualNumbers({ headers: {} });
 
@@ -1955,22 +1303,10 @@ describe('Handler Functions', () => {
 
     test('sanitizeLogData redacts top-level sensitive fields', async () => {
       process.env.DEBUG = 'true';
-      mockFetch.mockReset();
 
       const consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({ virtualNumbers: [] }));
-        }
-        return Promise.reject(new Error('Unexpected'));
-      });
+      stubTelstra({ list: ok({ virtualNumbers: [] }), lease: ok({ virtualNumbers: [] }) });
 
       handler = loadHandler();
 
@@ -1991,14 +1327,9 @@ describe('Handler Functions', () => {
 
       // Verify sanitizeLogData was exercised (DEBUG logging happened)
       expect(consoleSpy).toHaveBeenCalled();
-      consoleSpy.mockRestore();
     });
 
     test('api catch block handles unexpected routing errors', async () => {
-      mockFetch.mockReset();
-
-      handler = loadHandler();
-
       // Override leaseNumber on module.exports to throw
       const originalLeaseNumber = handler.leaseNumber;
       handler.leaseNumber = vi.fn(() => {
@@ -2018,25 +1349,12 @@ describe('Handler Functions', () => {
     });
 
     test('leaseNumber outer catch handles unexpected errors', async () => {
-      mockFetch.mockReset();
-
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          // Passes fetchAllVirtualNumbers' length check, then throws inside leaseNumber's outer try.
-          return Promise.resolve(createFetchResponse({
-            virtualNumbers: { length: 1, map: () => { throw new Error('Simulated crash'); } },
-          }));
-        }
-        return Promise.reject(new Error('Unexpected'));
+      stubTelstra({
+        // Passes fetchAllVirtualNumbers' length check, then throws inside leaseNumber's outer try.
+        list: ok({
+          virtualNumbers: { length: 1, map: () => { throw new Error('Simulated crash'); } },
+        }),
       });
-
-      handler = loadHandler();
 
       const result = await handler.leaseNumber({
         headers: { origin: 'http://localhost:3000' },
@@ -2047,24 +1365,7 @@ describe('Handler Functions', () => {
     });
 
     test('formats virtual number without expiry date', async () => {
-      mockFetch.mockReset();
-
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({
-            virtualNumbers: [{ virtualNumber: '+61412345678' }],
-          }));
-        }
-        return Promise.reject(new Error('Unexpected'));
-      });
-
-      handler = loadHandler();
+      stubTelstra({ list: ok({ virtualNumbers: [{ virtualNumber: '+61412345678' }] }) });
 
       const result = await handler.getNumber({ headers: {} });
 
@@ -2077,8 +1378,6 @@ describe('Handler Functions', () => {
   describe('edge case branches', () => {
     test('ALLOWED_ORIGINS uses default when env var is not set', async () => {
       delete process.env.ALLOWED_ORIGINS;
-      mockFetch.mockReset();
-      mockFetch.mockRejectedValue(new Error('Network error'));
 
       handler = loadHandler();
 
@@ -2095,27 +1394,12 @@ describe('Handler Functions', () => {
 
     test('log.warn uses sanitizeLogData when DEBUG is true', async () => {
       process.env.DEBUG = 'true';
-      mockFetch.mockReset();
 
       const consoleSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-      mockFetch.mockImplementation((url) => {
-        if (url.includes('oauth/token')) {
-          return Promise.resolve(createFetchResponse({
-            access_token: 'test_token',
-            expires_in: 3600,
-          }));
-        }
-        // Make fetchAllVirtualNumbers fail to trigger log.warn in leaseNumber
-        if (url.includes('virtual-numbers') && url.includes('messaging')) {
-          return Promise.reject(new Error('API failure'));
-        }
-        // But the POST to lease succeeds
-        if (url.includes('virtual-numbers')) {
-          return Promise.resolve(createFetchResponse({ virtualNumber: '+61412345678' }));
-        }
-        return Promise.reject(new Error('Unexpected'));
-      });
+      // Make fetchAllVirtualNumbers fail to trigger log.warn in leaseNumber.
+      // The lease POST is rejected as well.
+      stubTelstra({ list: reject('API failure'), lease: reject('API failure') });
 
       handler = loadHandler();
 
@@ -2128,7 +1412,6 @@ describe('Handler Functions', () => {
       const warnCalls = consoleSpy.mock.calls.map(c => c.join(' '));
       const hasWarnWithData = warnCalls.some(c => c.includes('[WARN]') && c.includes('Error checking'));
       expect(hasWarnWithData).toBe(true);
-      consoleSpy.mockRestore();
     });
 
     test('sanitizeLogData redacts top-level and header sensitive fields', () => {
