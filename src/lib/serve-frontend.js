@@ -6,19 +6,19 @@ const { log } = require('./log');
 
 const BUILD_DIR = path.resolve(__dirname, '..', '..', 'build');
 
+// Matches the /static/{js,css,media}/{proxy+} httpApi routes in serverless.yml and Vite's output directories.
+const STATIC_DIRS = ['js', 'css', 'media'];
+
 const resolveRequestedPath = (event) => {
   let requestedPath = event.pathParameters?.proxy || 'index.html';
-  if (requestedPath === '/' || requestedPath === '') {
+  if (requestedPath === '/') {
     requestedPath = 'index.html';
   }
 
   const routeKey = event.routeKey || '';
-  if (routeKey.includes('/static/js/')) {
-    requestedPath = `static/js/${event.pathParameters.proxy}`;
-  } else if (routeKey.includes('/static/css/')) {
-    requestedPath = `static/css/${event.pathParameters.proxy}`;
-  } else if (routeKey.includes('/static/media/')) {
-    requestedPath = `static/media/${event.pathParameters.proxy}`;
+  const staticDir = STATIC_DIRS.find((dir) => routeKey.includes(`/static/${dir}/`));
+  if (staticDir) {
+    requestedPath = `static/${staticDir}/${event.pathParameters.proxy}`;
   }
   return requestedPath;
 };
@@ -49,27 +49,26 @@ const serveFile = (filePath, requestOrigin) => {
   };
 };
 
+const htmlResponse = (statusCode, body, requestOrigin) => ({
+  statusCode,
+  headers: { ...getResponseHeaders(requestOrigin), 'Content-Type': 'text/html' },
+  body,
+});
+
 const serveSpaFallback = (requestOrigin) => {
   const indexPath = path.resolve(BUILD_DIR, 'index.html');
   if (fs.existsSync(indexPath)) {
-    return {
-      statusCode: 200,
-      headers: { ...getResponseHeaders(requestOrigin), 'Content-Type': 'text/html' },
-      body: fs.readFileSync(indexPath, 'utf-8'),
-    };
+    return htmlResponse(200, fs.readFileSync(indexPath, 'utf-8'), requestOrigin);
   }
-  return {
-    statusCode: 404,
-    headers: { ...getResponseHeaders(requestOrigin), 'Content-Type': 'text/html' },
-    body: '<html><body><h1>React App Not Found</h1><p>Please run <code>yarn build:react</code>.</p></body></html>',
-  };
+  return htmlResponse(
+    404,
+    '<html><body><h1>React App Not Found</h1><p>Please run <code>yarn build:react</code>.</p></body></html>',
+    requestOrigin,
+  );
 };
 
-const forbidden = (requestOrigin) => ({
-  statusCode: 403,
-  headers: { ...getResponseHeaders(requestOrigin), 'Content-Type': 'text/html' },
-  body: '<html><body><h1>403 Forbidden</h1><p>Access denied.</p></body></html>',
-});
+const forbidden = (requestOrigin) =>
+  htmlResponse(403, '<html><body><h1>403 Forbidden</h1><p>Access denied.</p></body></html>', requestOrigin);
 
 const serveFrontend = async (event) => {
   const requestOrigin = getRequestOrigin(event);
@@ -103,11 +102,11 @@ const serveFrontend = async (event) => {
     return serveSpaFallback(requestOrigin);
   } catch (error) {
     log.error('Error serving frontend', error);
-    return {
-      statusCode: 500,
-      headers: { ...getResponseHeaders(requestOrigin), 'Content-Type': 'text/html' },
-      body: '<html><body><h1>Error</h1><p>Could not load the application.</p></body></html>',
-    };
+    return htmlResponse(
+      500,
+      '<html><body><h1>Error</h1><p>Could not load the application.</p></body></html>',
+      requestOrigin,
+    );
   }
 };
 

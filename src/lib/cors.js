@@ -24,9 +24,9 @@ const getResponseHeaders = (requestOrigin) => ({
   'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE,OPTIONS',
 });
 
-const createResponse = (statusCode, body, requestOrigin, extraHeaders = {}) => ({
+const createResponse = (statusCode, body, requestOrigin) => ({
   statusCode,
-  headers: { ...getResponseHeaders(requestOrigin), ...extraHeaders },
+  headers: getResponseHeaders(requestOrigin),
   body: JSON.stringify(body),
 });
 
@@ -34,10 +34,7 @@ const createErrorResponse = (statusCode, message, requestOrigin) =>
   createResponse(statusCode, { message }, requestOrigin);
 
 module.exports = {
-  ALLOWED_ORIGINS,
-  SECURITY_HEADERS,
   getRequestOrigin,
-  getCorsOrigin,
   getResponseHeaders,
   createResponse,
   createErrorResponse,

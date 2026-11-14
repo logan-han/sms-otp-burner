@@ -34,4 +34,4 @@ const log = {
   },
 };
 
-module.exports = { IS_DEBUG, log, sanitizeLogData };
+module.exports = { log, sanitizeLogData };

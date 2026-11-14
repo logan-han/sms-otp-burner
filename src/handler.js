@@ -11,14 +11,14 @@ const { callTelstraApi, fetchAllVirtualNumbers } = require('./lib/telstra');
 const MAX_LEASED_NUMBER_COUNT = parseInt(process.env.MAX_LEASED_NUMBER_COUNT) || 1;
 const MESSAGES_FETCH_LIMIT = 50;
 
-const formatVirtualNumber = (number, includeExpiry = false, expiryDate = null) => {
+const formatVirtualNumber = (number, expiryDate = null) => {
   const formatted = {
     number,
     virtualNumber: number,
     subscriptionId: number,
     msisdn: number,
   };
-  if (includeExpiry && expiryDate) {
+  if (expiryDate) {
     formatted.expiryDate = expiryDate;
   }
   return formatted;
@@ -81,6 +81,13 @@ module.exports.api = async (event) => {
   }
 };
 
+const leaseResponse = (message, numbers, requestOrigin) => createResponse(200, {
+  message,
+  virtualNumbers: numbers.map((n) => formatVirtualNumber(n)),
+  leasedCount: numbers.length,
+  maxCount: MAX_LEASED_NUMBER_COUNT,
+}, requestOrigin);
+
 module.exports.leaseNumber = async (event) => {
   const requestOrigin = getRequestOrigin(event);
 
@@ -99,12 +106,11 @@ module.exports.leaseNumber = async (event) => {
 
     if (allExistingNumbers.length >= MAX_LEASED_NUMBER_COUNT) {
       log.info(`Already have ${allExistingNumbers.length} numbers (max: ${MAX_LEASED_NUMBER_COUNT})`);
-      return createResponse(200, {
-        message: `Already have ${allExistingNumbers.length} virtual numbers (max: ${MAX_LEASED_NUMBER_COUNT})`,
-        virtualNumbers: allExistingNumbers.map((n) => formatVirtualNumber(n)),
-        leasedCount: allExistingNumbers.length,
-        maxCount: MAX_LEASED_NUMBER_COUNT,
-      }, requestOrigin);
+      return leaseResponse(
+        `Already have ${allExistingNumbers.length} virtual numbers (max: ${MAX_LEASED_NUMBER_COUNT})`,
+        allExistingNumbers,
+        requestOrigin,
+      );
     }
 
     const numbersToLease = MAX_LEASED_NUMBER_COUNT - allExistingNumbers.length;
@@ -125,12 +131,7 @@ module.exports.leaseNumber = async (event) => {
 
     const allNumbers = [...allExistingNumbers, ...newSubscriptions];
 
-    return createResponse(200, {
-      message: `Successfully leased ${newSubscriptions.length} new virtual numbers`,
-      virtualNumbers: allNumbers.map((n) => formatVirtualNumber(n)),
-      leasedCount: allNumbers.length,
-      maxCount: MAX_LEASED_NUMBER_COUNT,
-    }, requestOrigin);
+    return leaseResponse(`Successfully leased ${newSubscriptions.length} new virtual numbers`, allNumbers, requestOrigin);
 
   } catch (error) {
     log.error('Error leasing numbers', error);
@@ -214,7 +215,7 @@ module.exports.getAllVirtualNumbers = async (event) => {
 
     return createResponse(200, {
       virtualNumbers: virtualNumbers.map((vn) =>
-        formatVirtualNumber(vn.virtualNumber, true, vn.expiryDate),
+        formatVirtualNumber(vn.virtualNumber, vn.expiryDate),
       ),
       maxCount: MAX_LEASED_NUMBER_COUNT,
     }, requestOrigin);
