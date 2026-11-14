@@ -116,16 +116,16 @@ const fetchAllVirtualNumbers = async () => {
   }
 };
 
-const ALLOWED_METHODS_BY_PATH = {
-  'leaseNumber': ['POST', 'DELETE'],
-  'number': ['POST', 'DELETE'],
-  'change-number': ['POST'],
-  'current-number': ['GET'],
-  'virtual-numbers': ['GET'],
-  'messages': ['GET'],
-};
-
-const getAllowedMethodsForPath = (routePath) => ALLOWED_METHODS_BY_PATH[routePath] || [];
+// Each /api/{proxy+} path maps request methods to a module.exports handler name. Map lookups are
+// exact, so names inherited from Object.prototype never match a route or a method.
+const LEASE_METHODS = new Map([['POST', 'leaseNumber'], ['DELETE', 'releaseNumber']]);
+const API_ROUTES = new Map([
+  ['leaseNumber', LEASE_METHODS],
+  ['number', LEASE_METHODS],
+  ['current-number', new Map([['GET', 'getNumber']])],
+  ['virtual-numbers', new Map([['GET', 'getAllVirtualNumbers']])],
+  ['messages', new Map([['GET', 'getMessages']])],
+]);
 
 const getHttpMethod = (event) =>
   event.httpMethod || event.requestContext?.http?.method || event.requestContext?.httpMethod;
@@ -151,28 +151,20 @@ module.exports.api = async (event) => {
   }
 
   try {
-    switch (routePath) {
-      case 'leaseNumber':
-      case 'number':
-        if (httpMethod === 'POST') return await module.exports.leaseNumber(event);
-        if (httpMethod === 'DELETE') return await module.exports.releaseNumber(event);
-        break;
-      case 'current-number':
-        if (httpMethod === 'GET') return await module.exports.getNumber(event);
-        break;
-      case 'virtual-numbers':
-        if (httpMethod === 'GET') return await module.exports.getAllVirtualNumbers(event);
-        break;
-      case 'messages':
-        if (httpMethod === 'GET') return await module.exports.getMessages(event);
-        break;
-      default:
-        return createErrorResponse(404, `Route not found: ${httpMethod} /api/${routePath}`, requestOrigin);
+    const methods = API_ROUTES.get(routePath);
+    if (!methods) {
+      return createErrorResponse(404, `Route not found: ${httpMethod} /api/${routePath}`, requestOrigin);
+    }
+
+    // Resolved per request, so a handler replaced on module.exports is the one that runs.
+    const handlerName = methods.get(httpMethod);
+    if (handlerName) {
+      return await module.exports[handlerName](event);
     }
 
     return createResponse(405, {
       message: `Method ${httpMethod} not allowed for /api/${routePath}`,
-      allowedMethods: getAllowedMethodsForPath(routePath),
+      allowedMethods: [...methods.keys()],
     }, requestOrigin);
 
   } catch (error) {

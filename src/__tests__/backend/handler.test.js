@@ -1694,10 +1694,10 @@ describe('Handler Functions', () => {
   });
 
   // =====================
-  // getAllowedMethodsForPath tests
+  // Unrouted path tests
   // =====================
-  describe('getAllowedMethodsForPath', () => {
-    test('returns empty array for unknown path', async () => {
+  describe('Unrouted paths', () => {
+    test('returns 404 for unknown path', async () => {
       const event = {
         httpMethod: 'PUT',
         headers: {},
@@ -1718,8 +1718,7 @@ describe('Handler Functions', () => {
 
       const result = await handler.api(event);
 
-      // change-number is defined in getAllowedMethodsForPath but has no handler
-      // so it falls through to 404
+      // change-number has no route, so it falls through to 404
       expect(result.statusCode).toBe(404);
     });
   });
