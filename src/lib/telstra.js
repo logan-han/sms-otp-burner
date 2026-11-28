@@ -6,6 +6,12 @@ const TELSTRA_API_SCOPES = 'free-trial-numbers:read free-trial-numbers:write mes
 
 const TOKEN_EXPIRY_BUFFER_SECONDS = 60;
 
+// Telstra returns at most 50 messages per request, oldest first unless reverse is set.
+const MESSAGES_PAGE_SIZE = 50;
+// Newest messages kept per number. Every number is listed at once, so this bounds both how long
+// the Lambda waits on Telstra and how many cards the page renders.
+const MESSAGES_PER_NUMBER = 100;
+
 let accessToken = null;
 let tokenExpiryTime = null;
 
@@ -94,4 +100,49 @@ const fetchAllVirtualNumbers = async () => {
   }
 };
 
-module.exports = { callTelstraApi, fetchAllVirtualNumbers };
+// Lists one number's messages newest first, so the cap drops its oldest messages rather than its latest OTPs.
+const fetchNumberMessages = async (number) => {
+  const messages = [];
+
+  for (let offset = 0; offset < MESSAGES_PER_NUMBER; offset += MESSAGES_PAGE_SIZE) {
+    const limit = Math.min(MESSAGES_PAGE_SIZE, MESSAGES_PER_NUMBER - offset);
+    let data;
+    try {
+      data = await callTelstraApi('GET', '/messages', null, { filter: number, limit, offset, reverse: true });
+    } catch (error) {
+      // Without the first page there is nothing to show; a later page only adds older messages.
+      if (offset === 0) throw error;
+      log.warn(`Stopped listing a number's messages at offset ${offset}: ${error.message}`);
+      break;
+    }
+
+    const batch = data?.messages || [];
+    messages.push(...batch);
+    if (batch.length < limit) break;
+  }
+
+  return messages;
+};
+
+// Telstra's message list spans the whole account, so each number is listed on its own and a busy
+// number cannot crowd the others out. Fails only when no number could be listed.
+const fetchRecentMessages = async (numbers) => {
+  const results = await Promise.allSettled(numbers.map(fetchNumberMessages));
+  const failures = results.filter((result) => result.status === 'rejected');
+  if (failures.length > 0 && failures.length === results.length) throw failures[0].reason;
+  failures.forEach(({ reason }) => log.warn(`Skipped a number's messages: ${reason.message}`));
+
+  // A message can come back twice: under both numbers when one leased number texts another, or
+  // on a number's next page when a new message arrives mid-listing and pushes the rest down a place.
+  const seenIds = new Set();
+  return results
+    .flatMap((result) => (result.status === 'fulfilled' ? result.value : []))
+    .filter((message) => {
+      if (!message.messageId) return true;
+      if (seenIds.has(message.messageId)) return false;
+      seenIds.add(message.messageId);
+      return true;
+    });
+};
+
+module.exports = { callTelstraApi, fetchAllVirtualNumbers, fetchRecentMessages };

@@ -28,7 +28,8 @@ describe('Handler Functions', () => {
   const fail = (status, data) => () => Promise.resolve(createFetchResponse(data, false, status));
   const reject = (message) => () => Promise.reject(new Error(message));
 
-  // Answers Telstra calls by URL and method; a call with no responder rejects as unexpected.
+  // Answers Telstra calls by URL and method, passing the URL on so a responder can read its query;
+  // a call with no responder rejects as unexpected.
   const stubTelstra = ({ token = ok(TOKEN), list, lease, release, messages } = {}) => {
     const byMethod = { GET: list, POST: lease, DELETE: release };
     mockFetch.mockImplementation((url, options) => {
@@ -36,7 +37,7 @@ describe('Handler Functions', () => {
       if (url.includes('oauth/token')) respond = token;
       else if (url.includes('virtual-numbers')) respond = byMethod[options?.method || 'GET'];
       else if (url.includes('/messages')) respond = messages;
-      return respond ? respond() : Promise.reject(new Error(`Unexpected request: ${url}`));
+      return respond ? respond(url) : Promise.reject(new Error(`Unexpected request: ${url}`));
     });
   };
 
@@ -1090,6 +1091,140 @@ describe('Handler Functions', () => {
       expect(result.statusCode).toBe(200);
       const body = JSON.parse(result.body);
       expect(body.messages).toEqual([]);
+    });
+  });
+
+  // =====================
+  // getMessages paging
+  // =====================
+  describe('getMessages paging', () => {
+    const NUMBER = '+61412345678';
+    const NUMBERS = ['+61400000001', '+61400000002', '+61400000003', '+61400000004', '+61400000005'];
+    const leased = (...numbers) => ok({ virtualNumbers: numbers.map((virtualNumber) => ({ virtualNumber })) });
+
+    // Newest first, a minute apart from ageMinutes old, each with its own body so the tests can tell them apart.
+    const makeMessages = (count, { prefix = 'msg', to = NUMBER, ageMinutes = 0 } = {}) =>
+      Array.from({ length: count }, (_, i) => ({
+        messageId: `${prefix}-${i}`,
+        from: '+61987654321',
+        to,
+        messageContent: `${prefix} ${i}`,
+        receivedTimestamp: new Date(Date.UTC(2025, 0, 1, 12) - (ageMinutes + i) * 60000).toISOString(),
+      }));
+
+    // Pages a newest-first list the way Telstra does: across the whole account unless filter names
+    // a number, and oldest first unless reverse=true is sent.
+    const servePages = (newestFirst) => (url) => {
+      const params = new URL(url).searchParams;
+      const number = params.get('filter');
+      const matching = number
+        ? newestFirst.filter((message) => message.to === number || message.from === number)
+        : newestFirst;
+      const ordered = params.get('reverse') === 'true' ? matching : [...matching].reverse();
+      const offset = Number(params.get('offset') ?? 0);
+      const limit = Number(params.get('limit') ?? 10);
+      return ok({ messages: ordered.slice(offset, offset + limit) })();
+    };
+
+    const messageRequests = () => mockFetch.mock.calls
+      .map(([url]) => url)
+      .filter((url) => url.includes('/messages'))
+      .map((url) => new URL(url).searchParams);
+
+    const bodies = (result) => JSON.parse(result.body).messages.map((message) => message.body);
+
+    test('getMessages returns messages past the first 50, newest first', async () => {
+      stubTelstra({ list: leased(NUMBER), messages: servePages(makeMessages(70)) });
+
+      const result = await handler.getMessages({ headers: {} });
+
+      expect(result.statusCode).toBe(200);
+      expect(bodies(result)).toEqual(makeMessages(70).map((message) => message.messageContent));
+      expect(messageRequests().map((params) => params.get('offset'))).toEqual(['0', '50']);
+      messageRequests().forEach((params) => {
+        expect(params.get('filter')).toBe(NUMBER);
+        expect(params.get('limit')).toBe('50');
+        expect(params.get('reverse')).toBe('true');
+      });
+    });
+
+    test('getMessages keeps the newest 100 messages per number', async () => {
+      stubTelstra({ list: leased(NUMBER), messages: servePages(makeMessages(600)) });
+
+      const result = await handler.getMessages({ headers: {} });
+
+      expect(result.statusCode).toBe(200);
+      const received = bodies(result);
+      expect(received).toHaveLength(100);
+      expect(received[0]).toBe('msg 0');
+      expect(received.at(-1)).toBe('msg 99');
+      expect(messageRequests()).toHaveLength(2);
+    });
+
+    test('getMessages lists each number on its own, so a busy one cannot crowd the rest out', async () => {
+      // The first number took 600 messages in the last ten hours; the others had three each a day earlier.
+      const busy = makeMessages(600, { prefix: 'busy', to: NUMBERS[0] });
+      const quiet = NUMBERS.slice(1)
+        .flatMap((to, n) => makeMessages(3, { prefix: `quiet${n}`, to, ageMinutes: 1440 }));
+      stubTelstra({ list: leased(...NUMBERS), messages: servePages([...busy, ...quiet]) });
+
+      const result = await handler.getMessages({ headers: {} });
+
+      expect(result.statusCode).toBe(200);
+      const { messages } = JSON.parse(result.body);
+      expect(NUMBERS.map((number) => messages.filter((message) => message.to === number).length))
+        .toEqual([100, 3, 3, 3, 3]);
+    });
+
+    test('getMessages returns a message between two leased numbers once', async () => {
+      const between = { ...makeMessages(1, { prefix: 'between', to: NUMBERS[1] })[0], from: NUMBERS[0] };
+      stubTelstra({ list: leased(NUMBERS[0], NUMBERS[1]), messages: servePages([between]) });
+
+      const result = await handler.getMessages({ headers: {} });
+
+      expect(bodies(result)).toEqual(['between 0']);
+    });
+
+    test('getMessages drops the repeat when a message arrives between pages', async () => {
+      // The new arrival pushes every message down a place, so the second page repeats msg 49.
+      const before = makeMessages(70);
+      const after = [...makeMessages(1, { prefix: 'new' }), ...before];
+      let calls = 0;
+      stubTelstra({ list: leased(NUMBER), messages: (url) => servePages(calls++ === 0 ? before : after)(url) });
+
+      const result = await handler.getMessages({ headers: {} });
+
+      expect(bodies(result)).toEqual(before.map((message) => message.messageContent));
+    });
+
+    test('getMessages keeps the pages it has when a later page fails', async () => {
+      const firstPage = makeMessages(50);
+      stubTelstra({
+        list: leased(NUMBER),
+        messages: (url) => (new URL(url).searchParams.get('offset') === '0'
+          ? ok({ messages: firstPage })()
+          : fail(500, { error: 'server_error' })()),
+      });
+
+      const result = await handler.getMessages({ headers: {} });
+
+      expect(result.statusCode).toBe(200);
+      expect(bodies(result)).toHaveLength(50);
+    });
+
+    test('getMessages returns the other numbers when one cannot be listed', async () => {
+      const serve = servePages(makeMessages(3, { to: NUMBERS[1] }));
+      stubTelstra({
+        list: leased(NUMBERS[0], NUMBERS[1]),
+        messages: (url) => (new URL(url).searchParams.get('filter') === NUMBERS[0]
+          ? fail(500, { error: 'server_error' })()
+          : serve(url)),
+      });
+
+      const result = await handler.getMessages({ headers: {} });
+
+      expect(result.statusCode).toBe(200);
+      expect(bodies(result)).toEqual(['msg 0', 'msg 1', 'msg 2']);
     });
   });
 

@@ -6,10 +6,9 @@ const {
 } = require('./lib/cors');
 const { log, sanitizeLogData } = require('./lib/log');
 const { serveFrontend } = require('./lib/serve-frontend');
-const { callTelstraApi, fetchAllVirtualNumbers } = require('./lib/telstra');
+const { callTelstraApi, fetchAllVirtualNumbers, fetchRecentMessages } = require('./lib/telstra');
 
 const MAX_LEASED_NUMBER_COUNT = parseInt(process.env.MAX_LEASED_NUMBER_COUNT) || 1;
-const MESSAGES_FETCH_LIMIT = 50;
 
 const formatVirtualNumber = (number, expiryDate = null) => {
   const formatted = {
@@ -242,9 +241,7 @@ module.exports.getMessages = async (event) => {
 
   try {
     log.info('Fetching messages');
-    const data = await callTelstraApi('GET', '/messages', null, { limit: MESSAGES_FETCH_LIMIT });
-
-    const messages = data.messages || [];
+    const messages = await fetchRecentMessages(virtualNumbers.map((vn) => vn.virtualNumber));
     log.info(`Found ${messages.length} messages`);
 
     const formattedMessages = messages
